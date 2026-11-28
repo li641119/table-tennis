@@ -9,7 +9,9 @@
  *   GMAIL_APP_PASSWORD        Gmail 的「應用程式密碼」
  * 可選：
  *   MODE         dry-run（預設，不寄給學生）｜test（全部寄給教練自己）｜send（正式寄出）
- *   TARGET_DATE  要提醒哪一天（YYYY-MM-DD）；留空＝明天（台北時間）
+ *   TARGET_DATE  要提醒哪一天（例如 2026-11-23 或 11/23）；留空時：
+ *                排程自動執行 → 依「原本該寄的那個晚上」算隔天（見 scheduledTarget）；
+ *                手動執行 → 明天（台北時間）
  *   SITE_URL     信裡的網站連結；留空會用 GITHUB_REPOSITORY 自動組出來
  *   SUMMARY_TO   摘要信寄給誰；留空＝GMAIL_USER
  *
@@ -40,6 +42,34 @@ function taipeiToday(now = new Date()) {
 
 // 手動執行時，日期可以寫成 2026-11-23、2026/11/23、11/23、11-23（沒寫年份就用今年）。
 // 留空回傳空字串；看不懂或不是真的日期（例如 2/30）回傳 null。
+// 台北時間現在幾點幾分（HH:MM）
+function taipeiClock(now = new Date()) {
+    return new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(now);
+}
+
+// 「9:00」「09:00」都轉成「09:00」，才能直接比大小
+function normTime(t) {
+    const m = String(t ?? '').match(/^(\d{1,2}):(\d{2})/);
+    return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+}
+
+// 排程自動執行時，要提醒哪一天的課。
+// 原本是「台北時間 D 日 21:00 寄出 D+1 的課」。GitHub 的免費排程可能晚很多小時才執行，
+// 所以不能用「實際執行時間」算明天（晚過午夜就會錯一天：漏掉一天、又重複寄隔天）；
+// 改成把執行時間往前推 21 小時，取得原本該寄的那個晚上 D，再取 D+1。
+const SEND_HOUR = 21;
+function scheduledTarget(now = new Date()) {
+    const intendedDay = taipeiToday(new Date(now.getTime() - SEND_HOUR * 3600 * 1000));
+    const [y, m, d] = intendedDay.split('-').map(Number);
+    const intendedAt = Date.UTC(y, m - 1, d, SEND_HOUR - 8, 0);            // 台北 21:00 ＝ UTC 13:00
+    return { intendedDay, target: addDays(intendedDay, 1), delayMin: Math.round((now.getTime() - intendedAt) / 60000) };
+}
+
+function formatDelay(min) {
+    const h = Math.floor(min / 60), m = min % 60;
+    return h ? `${h} 小時${m ? ` ${m} 分` : ''}` : `${m} 分`;
+}
+
 function normalizeDate(input, today) {
     const s = String(input ?? '').trim();
     if (!s) return '';
@@ -115,7 +145,7 @@ function explainFirestoreError(err, serviceAccount) {
 }
 
 // 找出指定日期的教球課，並判斷每一堂該不該寄、寄給誰
-function planReminders({ events, students, approved, dateStr }) {
+function planReminders({ events, students, approved, dateStr, notBefore = '' }) {
     const lessons = (events || [])
         .filter((e) => e && e.type === 'work' && occursOn(e, dateStr))
         .sort((a, b) => String(a.start || '').localeCompare(String(b.start || '')));
@@ -125,6 +155,8 @@ function planReminders({ events, students, approved, dateStr }) {
     for (const e of lessons) {
         const base = e.studentBase || baseName(e.name);
         const lesson = { name: e.name, base, start: e.start, end: e.end, loc: e.loc };
+        // 排程晚到、已經是課程當天時：已經開始（或結束）的課不寄
+        if (notBefore && !(normTime(e.start) > notBefore)) { skipped.push({ lesson, reason: '課程已經開始或已結束，不寄' }); continue; }
         const stu = students[base];
         const email = stu && stu.email ? String(stu.email).trim().toLowerCase() : '';
         if (!stu) { skipped.push({ lesson, reason: '找不到這位學生的資料' }); continue; }
@@ -137,20 +169,21 @@ function planReminders({ events, students, approved, dateStr }) {
 }
 
 // 一堂課一封信
-function buildEmail({ base, lesson, dateStr, isTomorrow, siteUrl, testNote }) {
+function buildEmail({ base, lesson, dateStr, isTomorrow, isToday = false, siteUrl, testNote }) {
     const dateLabel = formatDateLabel(dateStr);
     const start = lesson.start || '—';
     const end = lesson.end || '—';
     const loc = lesson.loc || '（未填寫地點）';
     const label = lessonLabel(lesson.name);
-    const dayText = isTomorrow ? `明天 ${dateLabel}` : dateLabel;
+    const dayWord = isTomorrow ? '明天' : isToday ? '今天' : '';
+    const dayText = dayWord ? `${dayWord} ${dateLabel}` : dateLabel;
 
     const lines = [];
     if (testNote) lines.push(testNote, '');
     lines.push(
         `${base} 您好，`,
         '',
-        `提醒您，${isTomorrow ? '明天' : dateLabel}有桌球課：`,
+        `提醒您，${dayWord || dateLabel}有桌球課：`,
         '',
         `  日期　${dateLabel}`,
         `  時間　${start} – ${end}`,
@@ -168,7 +201,7 @@ function buildEmail({ base, lesson, dateStr, isTomorrow, siteUrl, testNote }) {
 }
 
 // 寄給教練自己的摘要（試跑時就是「會寄給誰」的清單）
-function buildSummary({ dateStr, mode, plan, sent, failed }) {
+function buildSummary({ dateStr, mode, plan, sent, failed, delayNote = '' }) {
     const dateLabel = formatDateLabel(dateStr);
     const modeText = {
         'dry-run': '試跑（沒有寄給任何學生）',
@@ -177,7 +210,9 @@ function buildSummary({ dateStr, mode, plan, sent, failed }) {
     }[mode];
     const desc = (lesson) => `${lesson.start || '—'}–${lesson.end || '—'} ${lesson.name}`;
 
-    const lines = [`提醒日期：${dateLabel}`, `執行模式：${modeText}`, `當天教球課：${plan.lessons.length} 堂`, ''];
+    const lines = [`提醒日期：${dateLabel}`, `執行模式：${modeText}`, `當天教球課：${plan.lessons.length} 堂`];
+    if (delayNote) lines.push(delayNote);
+    lines.push('');
     if (mode === 'dry-run') {
         lines.push(`▍會寄出 ${plan.items.length} 封`);
         plan.items.forEach((it) => lines.push(`  ・${desc(it.lesson)} → ${it.email}`));
@@ -213,12 +248,29 @@ async function main() {
     const missing = ['FIREBASE_SERVICE_ACCOUNT', 'GMAIL_USER', 'GMAIL_APP_PASSWORD'].filter((k) => !process.env[k]);
     if (missing.length) throw new Error(`缺少設定：${missing.join('、')}（請到 GitHub 的 Settings → Secrets and variables → Actions 新增）`);
 
-    const today = taipeiToday();
+    const now = new Date();
+    const today = taipeiToday(now);
     const tomorrow = addDays(today, 1);
     const rawDate = (process.env.TARGET_DATE || '').trim();
-    const target = rawDate ? normalizeDate(rawDate, today) : tomorrow;
+    const isScheduled = process.env.GITHUB_EVENT_NAME === 'schedule';
+    let target, notBefore = '', delayNote = '';
+    if (rawDate) {
+        target = normalizeDate(rawDate, today);
+    } else if (isScheduled) {
+        // 自動排程：依「原本該寄的那個晚上」算，不受 GitHub 延遲影響
+        const st = scheduledTarget(now);
+        target = st.target;
+        if (target === today) notBefore = taipeiClock(now);          // 晚到、已經過了午夜：只提醒今天還沒開始的課
+        if (st.delayMin >= 15) {
+            delayNote = `⚠️ 排程原本是台北時間 ${SEND_HOUR}:00 執行，實際晚了 ${formatDelay(st.delayMin)} 才開始。` +
+                (notBefore ? `已經是課程當天（${taipeiClock(now)}），所以只提醒還沒開始的課，信裡寫「今天」。` : '');
+        }
+    } else {
+        target = tomorrow;
+    }
     if (!target) throw new Error(`看不懂日期「${rawDate}」。請寫成 2026-11-23 或 11/23；想提醒明天的課就留空。`);
     const isTomorrow = target === tomorrow;
+    const isToday = target === today;
 
     const [owner, repo] = String(process.env.GITHUB_REPOSITORY || '').split('/');
     const siteUrl = process.env.SITE_URL || (owner && repo ? `https://${owner.toLowerCase()}.github.io/${repo}/` : '');
@@ -251,7 +303,7 @@ async function main() {
     const approved = {};
     apSnap.forEach((d) => { approved[d.id.toLowerCase()] = d.data(); });
 
-    const plan = planReminders({ events, students, approved, dateStr: target });
+    const plan = planReminders({ events, students, approved, dateStr: target, notBefore });
     console.log(`提醒日期 ${target}｜模式 ${mode}｜當天教球課 ${plan.lessons.length} 堂｜可寄 ${plan.items.length} 封｜略過 ${plan.skipped.length} 堂`);
     if (plan.lessons.length === 0) {
         console.log('這天沒有教球課，不寄信。');
@@ -273,7 +325,7 @@ async function main() {
     if (mode !== 'dry-run') {
         for (const it of plan.items) {
             const testNote = mode === 'test' ? `（這是測試信，正式執行時會寄給：${it.email}）` : '';
-            const mail = buildEmail({ base: it.base, lesson: it.lesson, dateStr: target, isTomorrow, siteUrl, testNote });
+            const mail = buildEmail({ base: it.base, lesson: it.lesson, dateStr: target, isTomorrow, isToday, siteUrl, testNote });
             try {
                 await transporter.sendMail({
                     from,
@@ -290,7 +342,7 @@ async function main() {
         }
     }
 
-    const summary = buildSummary({ dateStr: target, mode, plan, sent, failed });
+    const summary = buildSummary({ dateStr: target, mode, plan, sent, failed, delayNote });
     await transporter.sendMail({ from, to: coach, subject: summary.subject, text: summary.text });
 
     console.log(`完成：寄出 ${sent.length} 封、失敗 ${failed.length} 封`);
@@ -305,6 +357,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-    baseName, taipeiToday, normalizeDate, addDays, weekdayOf, occursOn, lessonLabel,
+    baseName, taipeiToday, taipeiClock, normTime, scheduledTarget, formatDelay, normalizeDate, addDays, weekdayOf, occursOn, lessonLabel,
     formatDateLabel, scrub, explainFirestoreError, planReminders, buildEmail, buildSummary
 };

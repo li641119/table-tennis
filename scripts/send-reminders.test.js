@@ -148,4 +148,64 @@ t('找不到資料庫（NOT_FOUND）與其他錯誤', () => {
     assert.strictEqual(r.explainFirestoreError(new Error('網路中斷'), sa), '網路中斷');
 });
 
+console.log('\n【排程晚到時，日期不會錯一天】');
+const Z = (x) => new Date(x);
+t('準時：台北星期五 21:00 → 提醒星期六的課', () => {
+    const st = r.scheduledTarget(Z('2026-11-27T13:00:00Z'));
+    assert.strictEqual(st.target, '2026-11-28'); assert.strictEqual(st.delayMin, 0);
+});
+t('你遇到的那一次：星期六凌晨 05:43 才執行（晚了 8 小時 43 分）→ 仍然是提醒星期六的課，不是星期日', () => {
+    const st = r.scheduledTarget(Z('2026-11-27T21:43:00Z'));   // 台北 11/28 05:43
+    assert.strictEqual(r.taipeiToday(Z('2026-11-27T21:43:00Z')), '2026-11-28', '這個時間台北已經是星期六');
+    assert.strictEqual(st.target, '2026-11-28'); assert.strictEqual(st.delayMin, 523); assert.strictEqual(r.formatDelay(st.delayMin), '8 小時 43 分');
+});
+t('午夜剛過（00:05）→ 還是星期六；晚到星期六 20:59 → 還是星期六；21:00 整 → 才換成星期日', () => {
+    assert.strictEqual(r.scheduledTarget(Z('2026-11-27T16:05:00Z')).target, '2026-11-28');
+    assert.strictEqual(r.scheduledTarget(Z('2026-11-28T12:59:00Z')).target, '2026-11-28');
+    assert.strictEqual(r.scheduledTarget(Z('2026-11-28T13:00:00Z')).target, '2026-11-29');
+});
+t('連續兩晚的排程不會處理同一天（星期五晚→星期六、星期六晚→星期日），所以不會重複寄', () => {
+    const fri = r.scheduledTarget(Z('2026-11-27T21:43:00Z')).target, sat = r.scheduledTarget(Z('2026-11-28T13:20:00Z')).target;
+    assert.notStrictEqual(fri, sat);
+    assert.deepStrictEqual([fri, sat], ['2026-11-28', '2026-11-29']);
+});
+t('跨月、跨年也對（11/30 晚→12/1，12/31 晚→1/1）', () => {
+    assert.strictEqual(r.scheduledTarget(Z('2026-11-30T13:00:00Z')).target, '2026-12-01');
+    assert.strictEqual(r.scheduledTarget(Z('2026-12-31T13:00:00Z')).target, '2027-01-01');
+});
+t('台北現在幾點、時間字串比較（9:00 與 09:00 一樣）', () => {
+    assert.strictEqual(r.taipeiClock(Z('2026-11-27T21:43:00Z')), '05:43');
+    assert.strictEqual(r.normTime('9:00'), '09:00'); assert.strictEqual(r.normTime('14:30'), '14:30'); assert.strictEqual(r.normTime(''), '');
+});
+
+console.log('\n【晚到、已經是課程當天：只提醒還沒開始的課】');
+const dayEvents = [ev({ name: 'Marvin(個別)', studentBase: 'Marvin', start: '9:00', end: '10:00' }), ev({ name: 'Marvin(團體)', studentBase: 'Marvin', start: '10:30', end: '12:00' }),
+    ev({ name: 'Marvin(個別)', studentBase: 'Marvin', start: '14:00', end: '15:00' }), ev({ name: 'Marvin(團體)', studentBase: 'Marvin', start: '20:00', end: '21:00' })];
+t('現在 10:30：9:00 與剛好 10:30 開始的都不寄；14:00、20:00 照寄；當天共 4 堂', () => {
+    const p = r.planReminders({ students, approved, dateStr: '2026-11-28', events: dayEvents.map((e) => ({ ...e, date: '2026-11-28' })), notBefore: '10:30' });
+    assert.strictEqual(p.lessons.length, 4);
+    assert.deepStrictEqual(p.items.map((i) => i.lesson.start), ['14:00', '20:00']);
+    assert.deepStrictEqual(p.skipped.map((x) => x.reason), ['課程已經開始或已結束，不寄', '課程已經開始或已結束，不寄']);
+});
+t('現在 05:43（你遇到的那一次）：當天的課都還沒開始，全部照寄', () => {
+    const p = r.planReminders({ students, approved, dateStr: '2026-11-28', events: dayEvents.map((e) => ({ ...e, date: '2026-11-28' })), notBefore: '05:43' });
+    assert.strictEqual(p.items.length, 4);
+});
+t('沒有 notBefore（準時、或手動指定日期）：維持原本，不篩掉任何課', () => {
+    const p = r.planReminders({ students, approved, dateStr: '2026-11-28', events: dayEvents.map((e) => ({ ...e, date: '2026-11-28' })) });
+    assert.strictEqual(p.items.length, 4);
+});
+t('信件寫「今天」；明天、其他日期的寫法不變', () => {
+    const base = { base: 'Marvin', lesson: { name: 'Marvin(個別)', start: '14:00', end: '15:00', loc: '台大新體' }, dateStr: '2026-11-28' };
+    const today = r.buildEmail({ ...base, isToday: true });
+    assert.strictEqual(today.subject, '【桌球課提醒】今天 11/28（六）14:00–15:00｜台大新體'); assert.ok(today.text.includes('提醒您，今天有桌球課：'));
+    assert.ok(r.buildEmail({ ...base, isTomorrow: true }).text.includes('提醒您，明天有桌球課：'));
+    assert.ok(r.buildEmail({ ...base }).text.includes('提醒您，11/28（六）有桌球課：'));
+});
+t('寄給教練的摘要會註明排程晚了多久', () => {
+    const plan = r.planReminders({ students, approved, dateStr: '2026-11-28', events: [] });
+    const m = r.buildSummary({ dateStr: '2026-11-28', mode: 'send', plan, sent: [], failed: [], delayNote: '⚠️ 排程原本是台北時間 21:00 執行，實際晚了 8 小時 43 分才開始。' });
+    assert.ok(m.text.includes('晚了 8 小時 43 分')); assert.ok(!r.buildSummary({ dateStr: '2026-11-28', mode: 'send', plan, sent: [], failed: [] }).text.includes('⚠️'));
+});
+
 console.log(`\n結果：${pass} 項通過、0 項失敗`);
