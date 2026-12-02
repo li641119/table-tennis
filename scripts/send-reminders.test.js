@@ -208,4 +208,20 @@ t('寄給教練的摘要會註明排程晚了多久', () => {
     assert.ok(m.text.includes('晚了 8 小時 43 分')); assert.ok(!r.buildSummary({ dateStr: '2026-11-28', mode: 'send', plan, sent: [], failed: [] }).text.includes('⚠️'));
 });
 
+console.log('\n【沒有教球課的日子：也寄一封簡短通知】');
+t('明天沒有課：「明天 12/2（三）沒有教球課，所以沒有提醒要寄，排程正常運作。」', () => {
+    const m = r.buildNoLessonNotice({ dateStr: '2026-12-02', mode: 'send', isTomorrow: true, isToday: false });
+    assert.strictEqual(m.subject, '【提醒寄送摘要】12/2（三）｜沒有教球課，排程正常運作');
+    assert.ok(m.text.startsWith('明天 12/2（三）沒有教球課，所以沒有提醒要寄，排程正常運作。'));
+    assert.ok(m.text.includes('執行模式：正式寄出') && !m.text.includes('⚠️'));
+});
+t('排程晚到、已經是當天：寫「今天」，並註明晚了多久', () => {
+    const m = r.buildNoLessonNotice({ dateStr: '2026-12-01', mode: 'send', isTomorrow: false, isToday: true, delayNote: '⚠️ 排程原本是台北時間 21:00 執行，實際晚了 14 小時 19 分才開始。' });
+    assert.ok(m.text.startsWith('今天 12/1（二）沒有教球課')); assert.ok(m.text.includes('晚了 14 小時 19 分'));
+});
+t('手動指定其他日期：不寫明天或今天；試跑的標題是「試跑報告」', () => {
+    const m = r.buildNoLessonNotice({ dateStr: '2026-12-05', mode: 'dry-run', isTomorrow: false, isToday: false });
+    assert.ok(m.text.startsWith('12/5（六）沒有教球課')); assert.ok(m.subject.startsWith('【提醒試跑報告】')); assert.ok(m.text.includes('試跑'));
+});
+
 console.log(`\n結果：${pass} 項通過、0 項失敗`);

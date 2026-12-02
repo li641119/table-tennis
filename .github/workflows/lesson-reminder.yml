@@ -1,5 +1,8 @@
 name: 上課提醒（前一天 21:00 寄 Email）
 
+# 執行紀錄的標題會顯示「怎麼被啟動的｜模式」，例如「上課提醒（schedule｜send）」
+run-name: 上課提醒（${{ github.event_name }}｜${{ inputs.mode || 'send' }}）
+
 on:
   schedule:
     - cron: '0 13 * * *'   # 13:00 UTC＝台北時間 21:00（GitHub 排程可能晚幾分鐘到一小時才執行）
@@ -16,6 +19,10 @@ on:
       date:
         description: '要提醒哪一天的課（例如 2026-11-23 或 11/23；留空＝明天）'
         required: false
+      as_scheduled:
+        description: '用「自動排程」的方式算日期（給外部排程網站 cron-job.org 用；自己手動測試請不要勾）'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +33,10 @@ concurrency:
 
 jobs:
   remind:
+    # GitHub 自己的排程可以用開關關掉：到 Settings → Secrets and variables → Actions → Variables，
+    # 新增 USE_GITHUB_SCHEDULE，值設成 false，GitHub 自己的排程就不會執行（改由外部排程網站負責，避免每晚寄兩次）。
+    # 沒有設這個變數、或設成 true，就照常執行。
+    if: ${{ github.event_name != 'schedule' || vars.USE_GITHUB_SCHEDULE != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -48,4 +59,5 @@ jobs:
           # 排程自動執行時一律正式寄出；手動執行時用你選的模式（預設 dry-run）
           MODE: ${{ github.event_name == 'schedule' && 'send' || inputs.mode }}
           TARGET_DATE: ${{ inputs.date }}
+          AS_SCHEDULED: ${{ inputs.as_scheduled }}
         run: node send-reminders.js

@@ -14,6 +14,7 @@
  *                手動執行 → 明天（台北時間）
  *   SITE_URL     信裡的網站連結；留空會用 GITHUB_REPOSITORY 自動組出來
  *   SUMMARY_TO   摘要信寄給誰；留空＝GMAIL_USER
+ *   AS_SCHEDULED true＝用「自動排程」的方式算日期（給外部排程網站用；手動測試請不要設）
  *
  * 注意：GitHub 公開專案的執行紀錄是公開的，所以紀錄裡只放數量，
  *       不放學生姓名與 Email；詳細名單寄到教練自己的信箱。
@@ -200,14 +201,28 @@ function buildEmail({ base, lesson, dateStr, isTomorrow, isToday = false, siteUr
     };
 }
 
+const MODE_TEXT = {
+    'dry-run': '試跑（沒有寄給任何學生）',
+    test: '測試寄送（所有信都寄給你自己）',
+    send: '正式寄出'
+};
+
+// 那天沒有教球課時，寄給教練的簡短通知。
+// 為什麼要寄：不然「那天沒有課」和「排程壞了」看起來一模一樣（都沒有信），分不出來。
+// 只要排程有跑，每天都會有一封信；沒收到信，就一定是出事了。
+function buildNoLessonNotice({ dateStr, mode, isTomorrow, isToday, delayNote = '' }) {
+    const dateLabel = formatDateLabel(dateStr);
+    const when = `${isTomorrow ? '明天 ' : isToday ? '今天 ' : ''}${dateLabel}`;
+    const title = mode === 'dry-run' ? '提醒試跑報告' : '提醒寄送摘要';
+    const lines = [`${when}沒有教球課，所以沒有提醒要寄，排程正常運作。`, '', `提醒日期：${dateLabel}`, `執行模式：${MODE_TEXT[mode]}`];
+    if (delayNote) lines.push(delayNote);
+    return { subject: `【${title}】${dateLabel}｜沒有教球課，排程正常運作`, text: lines.join('\n') };
+}
+
 // 寄給教練自己的摘要（試跑時就是「會寄給誰」的清單）
 function buildSummary({ dateStr, mode, plan, sent, failed, delayNote = '' }) {
     const dateLabel = formatDateLabel(dateStr);
-    const modeText = {
-        'dry-run': '試跑（沒有寄給任何學生）',
-        test: '測試寄送（所有信都寄給你自己）',
-        send: '正式寄出'
-    }[mode];
+    const modeText = MODE_TEXT[mode];
     const desc = (lesson) => `${lesson.start || '—'}–${lesson.end || '—'} ${lesson.name}`;
 
     const lines = [`提醒日期：${dateLabel}`, `執行模式：${modeText}`, `當天教球課：${plan.lessons.length} 堂`];
@@ -252,7 +267,8 @@ async function main() {
     const today = taipeiToday(now);
     const tomorrow = addDays(today, 1);
     const rawDate = (process.env.TARGET_DATE || '').trim();
-    const isScheduled = process.env.GITHUB_EVENT_NAME === 'schedule';
+    // GitHub 自己的排程，或外部排程網站（cron-job.org）叫它執行（AS_SCHEDULED=true）：都用「排程」的日期算法
+    const isScheduled = process.env.GITHUB_EVENT_NAME === 'schedule' || process.env.AS_SCHEDULED === 'true';
     let target, notBefore = '', delayNote = '';
     if (rawDate) {
         target = normalizeDate(rawDate, today);
@@ -305,11 +321,6 @@ async function main() {
 
     const plan = planReminders({ events, students, approved, dateStr: target, notBefore });
     console.log(`提醒日期 ${target}｜模式 ${mode}｜當天教球課 ${plan.lessons.length} 堂｜可寄 ${plan.items.length} 封｜略過 ${plan.skipped.length} 堂`);
-    if (plan.lessons.length === 0) {
-        console.log('這天沒有教球課，不寄信。');
-        return;
-    }
-
     const gmailUser = process.env.GMAIL_USER.trim();
     const transporter = nodemailer.createTransport({
         host: 'smtp.gmail.com',
@@ -319,6 +330,13 @@ async function main() {
     });
     const from = { name: '桌球教學管理系統', address: gmailUser };
     const coach = (process.env.SUMMARY_TO || gmailUser).trim();
+
+    if (plan.lessons.length === 0) {
+        const notice = buildNoLessonNotice({ dateStr: target, mode, isTomorrow, isToday, delayNote });
+        await transporter.sendMail({ from, to: coach, subject: notice.subject, text: notice.text });
+        console.log('這天沒有教球課，沒有提醒要寄；已寄一封簡短通知給教練。');
+        return;
+    }
 
     const sent = [];
     const failed = [];
@@ -358,5 +376,5 @@ if (require.main === module) {
 
 module.exports = {
     baseName, taipeiToday, taipeiClock, normTime, scheduledTarget, formatDelay, normalizeDate, addDays, weekdayOf, occursOn, lessonLabel,
-    formatDateLabel, scrub, explainFirestoreError, planReminders, buildEmail, buildSummary
+    formatDateLabel, scrub, explainFirestoreError, planReminders, buildEmail, buildSummary, buildNoLessonNotice
 };
