@@ -58,9 +58,14 @@ function normTime(t) {
 // 原本是「台北時間 D 日 21:00 寄出 D+1 的課」。GitHub 的免費排程可能晚很多小時才執行，
 // 所以不能用「實際執行時間」算明天（晚過午夜就會錯一天：漏掉一天、又重複寄隔天）；
 // 改成把執行時間往前推 21 小時，取得原本該寄的那個晚上 D，再取 D+1。
+//
+// 「提早 30 分鐘」的寬容：外部排程網站或電腦時鐘可能有幾秒誤差，讓程式在 20:59:59 就開始執行。
+// 如果不寬容，會被當成「昨晚晚到」，結果漏掉明天的課、反而去處理今天。所以台北時間 20:30 以後開始的，
+// 都當作是今晚（D 日）要寄的。
 const SEND_HOUR = 21;
+const EARLY_TOLERANCE_MIN = 30;
 function scheduledTarget(now = new Date()) {
-    const intendedDay = taipeiToday(new Date(now.getTime() - SEND_HOUR * 3600 * 1000));
+    const intendedDay = taipeiToday(new Date(now.getTime() - (SEND_HOUR * 60 - EARLY_TOLERANCE_MIN) * 60000));
     const [y, m, d] = intendedDay.split('-').map(Number);
     const intendedAt = Date.UTC(y, m - 1, d, SEND_HOUR - 8, 0);            // 台北 21:00 ＝ UTC 13:00
     return { intendedDay, target: addDays(intendedDay, 1), delayMin: Math.round((now.getTime() - intendedAt) / 60000) };

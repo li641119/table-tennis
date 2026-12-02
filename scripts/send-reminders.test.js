@@ -159,10 +159,16 @@ t('你遇到的那一次：星期六凌晨 05:43 才執行（晚了 8 小時 43 
     assert.strictEqual(r.taipeiToday(Z('2026-11-27T21:43:00Z')), '2026-11-28', '這個時間台北已經是星期六');
     assert.strictEqual(st.target, '2026-11-28'); assert.strictEqual(st.delayMin, 523); assert.strictEqual(r.formatDelay(st.delayMin), '8 小時 43 分');
 });
-t('午夜剛過（00:05）→ 還是星期六；晚到星期六 20:59 → 還是星期六；21:00 整 → 才換成星期日', () => {
+t('午夜剛過（00:05）→ 還是星期六；星期六 20:29 → 仍是星期六；20:30 以後 → 換成提醒星期日', () => {
     assert.strictEqual(r.scheduledTarget(Z('2026-11-27T16:05:00Z')).target, '2026-11-28');
-    assert.strictEqual(r.scheduledTarget(Z('2026-11-28T12:59:00Z')).target, '2026-11-28');
-    assert.strictEqual(r.scheduledTarget(Z('2026-11-28T13:00:00Z')).target, '2026-11-29');
+    assert.strictEqual(r.scheduledTarget(Z('2026-11-28T12:29:00Z')).target, '2026-11-28');   // 台北 20:29
+    assert.strictEqual(r.scheduledTarget(Z('2026-11-28T12:30:00Z')).target, '2026-11-29');   // 台北 20:30
+    assert.strictEqual(r.scheduledTarget(Z('2026-11-28T13:00:00Z')).target, '2026-11-29');   // 台北 21:00
+});
+t('時鐘早了幾秒（20:59:58）也不會漏掉明天的課：仍然提醒隔天，而且不算延遲', () => {
+    const st = r.scheduledTarget(Z('2026-11-27T12:59:58Z'));   // 台北星期五 20:59:58
+    assert.strictEqual(st.target, '2026-11-28'); assert.ok(st.delayMin <= 0, '提早啟動不該被算成延遲：' + st.delayMin);
+    assert.ok(!(st.delayMin >= 15));
 });
 t('連續兩晚的排程不會處理同一天（星期五晚→星期六、星期六晚→星期日），所以不會重複寄', () => {
     const fri = r.scheduledTarget(Z('2026-11-27T21:43:00Z')).target, sat = r.scheduledTarget(Z('2026-11-28T13:20:00Z')).target;
