@@ -174,12 +174,20 @@ function planReminders({ events, students, approved, dateStr, notBefore = '' }) 
     return { lessons, items, skipped };
 }
 
+// 地點是不是真的有填：排課時選了「自定義」卻沒有輸入，網站會存成「自定義地點」這五個字當預設值，學生看了不知道要去哪
+const LOC_PLACEHOLDERS = ['自定義地點'];
+function hasRealLocation(loc) {
+    const s = String(loc ?? '').trim();
+    return !!s && !LOC_PLACEHOLDERS.includes(s);
+}
+
 // 一堂課一封信
 function buildEmail({ base, lesson, dateStr, isTomorrow, isToday = false, siteUrl, testNote }) {
     const dateLabel = formatDateLabel(dateStr);
     const start = lesson.start || '—';
     const end = lesson.end || '—';
-    const loc = lesson.loc || '（未填寫地點）';
+    const locOk = hasRealLocation(lesson.loc);
+    const loc = locOk ? lesson.loc : '地點待確認';
     const label = lessonLabel(lesson.name);
     const dayWord = isTomorrow ? '明天' : isToday ? '今天' : '';
     const dayText = dayWord ? `${dayWord} ${dateLabel}` : dateLabel;
@@ -193,7 +201,7 @@ function buildEmail({ base, lesson, dateStr, isTomorrow, isToday = false, siteUr
         '',
         `  日期　${dateLabel}`,
         `  時間　${start} – ${end}`,
-        `  地點　${loc}`
+        `  地點　${locOk ? loc : '待確認（請向教練詢問）'}`
     );
     if (label) lines.push(`  課別　${label}`);
     lines.push('', '如需請假或調整，請直接聯繫教練。');
@@ -229,16 +237,17 @@ function buildSummary({ dateStr, mode, plan, sent, failed, delayNote = '' }) {
     const dateLabel = formatDateLabel(dateStr);
     const modeText = MODE_TEXT[mode];
     const desc = (lesson) => `${lesson.start || '—'}–${lesson.end || '—'} ${lesson.name}`;
+    const noLocMark = (lesson) => (hasRealLocation(lesson.loc) ? '' : '（⚠️ 地點沒填）');
 
     const lines = [`提醒日期：${dateLabel}`, `執行模式：${modeText}`, `當天教球課：${plan.lessons.length} 堂`];
     if (delayNote) lines.push(delayNote);
     lines.push('');
     if (mode === 'dry-run') {
         lines.push(`▍會寄出 ${plan.items.length} 封`);
-        plan.items.forEach((it) => lines.push(`  ・${desc(it.lesson)} → ${it.email}`));
+        plan.items.forEach((it) => lines.push(`  ・${desc(it.lesson)} → ${it.email}${noLocMark(it.lesson)}`));
     } else {
         lines.push(`▍已寄出 ${sent.length} 封`);
-        sent.forEach((it) => lines.push(`  ・${desc(it.lesson)} → ${it.email}`));
+        sent.forEach((it) => lines.push(`  ・${desc(it.lesson)} → ${it.email}${noLocMark(it.lesson)}`));
         if (failed.length) {
             lines.push('', `▍寄送失敗 ${failed.length} 封`);
             failed.forEach((it) => lines.push(`  ・${desc(it.lesson)} → ${it.email}（${it.error}）`));
@@ -248,6 +257,9 @@ function buildSummary({ dateStr, mode, plan, sent, failed, delayNote = '' }) {
         lines.push('', `▍沒有寄出 ${plan.skipped.length} 堂`);
         plan.skipped.forEach((s) => lines.push(`  ・${desc(s.lesson)}：${s.reason}`));
     }
+
+    const noLoc = plan.lessons.filter((l) => !hasRealLocation(l.loc)).length;
+    if (noLoc) lines.push('', `⚠️ 有 ${noLoc} 堂課沒有填地點（現在存的是空白或「自定義地點」），學生的信裡會寫「地點待確認」。請到課表把那幾堂課的地點補上。`);
 
     const title = mode === 'dry-run' ? '提醒試跑報告' : '提醒寄送摘要';
     const result = mode === 'dry-run'
@@ -381,5 +393,5 @@ if (require.main === module) {
 
 module.exports = {
     baseName, taipeiToday, taipeiClock, normTime, scheduledTarget, formatDelay, normalizeDate, addDays, weekdayOf, occursOn, lessonLabel,
-    formatDateLabel, scrub, explainFirestoreError, planReminders, buildEmail, buildSummary, buildNoLessonNotice
+    formatDateLabel, scrub, hasRealLocation, explainFirestoreError, planReminders, buildEmail, buildSummary, buildNoLessonNotice
 };

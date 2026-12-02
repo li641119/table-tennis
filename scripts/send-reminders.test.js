@@ -107,10 +107,10 @@ t('標題與內文（跟你確認過的格式一致）', () => {
         '如需請假或調整，請直接聯繫教練。', '查看課表與繳費：https://x.github.io/app/', '', '桌球教學管理系統'
     ].join('\n'));
 });
-t('團體課的課別；沒有括號就不顯示課別；沒填地點會註明', () => {
+t('團體課的課別；沒有括號就不顯示課別；沒填地點會寫「地點待確認」', () => {
     assert.ok(r.buildEmail({ base: 'M', lesson: { ...lesson, name: 'M(團體)' }, dateStr: '2026-11-28', isTomorrow: true }).text.includes('課別　團體課'));
     assert.ok(!r.buildEmail({ base: 'M', lesson: { ...lesson, name: 'M' }, dateStr: '2026-11-28', isTomorrow: true }).text.includes('課別'));
-    assert.ok(r.buildEmail({ base: 'M', lesson: { ...lesson, loc: '' }, dateStr: '2026-11-28', isTomorrow: true }).subject.includes('（未填寫地點）'));
+    assert.ok(r.buildEmail({ base: 'M', lesson: { ...lesson, loc: '' }, dateStr: '2026-11-28', isTomorrow: true }).subject.endsWith('｜地點待確認'));
 });
 t('手動指定其他日期時，不寫「明天」', () => {
     const m = r.buildEmail({ base: 'M', lesson, dateStr: '2026-12-05', isTomorrow: false });
@@ -228,6 +228,29 @@ t('排程晚到、已經是當天：寫「今天」，並註明晚了多久', ()
 t('手動指定其他日期：不寫明天或今天；試跑的標題是「試跑報告」', () => {
     const m = r.buildNoLessonNotice({ dateStr: '2026-12-05', mode: 'dry-run', isTomorrow: false, isToday: false });
     assert.ok(m.text.startsWith('12/5（六）沒有教球課')); assert.ok(m.subject.startsWith('【提醒試跑報告】')); assert.ok(m.text.includes('試跑'));
+});
+
+console.log('\n【地點沒填（「自定義地點」）】');
+t('地點是空白或網站的預設字「自定義地點」都算沒填；真的地點、前後有空格的都算有填', () => {
+    for (const x of ['', '  ', undefined, null, '自定義地點', ' 自定義地點 ']) assert.strictEqual(r.hasRealLocation(x), false, String(x));
+    for (const x of ['台大新體', ' 天下為公 ', '新店運動中心', '自定義地點二館']) assert.strictEqual(r.hasRealLocation(x), true, String(x));
+});
+t('信上不會出現「自定義地點」：標題寫「地點待確認」，內文請學生向教練詢問', () => {
+    const m = r.buildEmail({ base: 'Marvin', lesson: { name: 'Marvin(個別)', start: '18:00', end: '19:00', loc: '自定義地點' }, dateStr: '2026-12-02', isTomorrow: false, isToday: true });
+    assert.strictEqual(m.subject, '【桌球課提醒】今天 12/2（三）18:00–19:00｜地點待確認');
+    assert.ok(m.text.includes('地點　待確認（請向教練詢問）')); assert.ok(!m.text.includes('自定義'));
+});
+t('寄給教練的摘要：標出哪幾堂沒填地點，並提醒去補（試跑與正式都有）', () => {
+    const ev2 = [ev({ name: 'Marvin(個別)', studentBase: 'Marvin', loc: '自定義地點', start: '18:00', end: '19:00' }), ev({ name: '陳明達', studentBase: 'Marvin', start: '10:00', end: '11:00' })];
+    const plan = r.planReminders({ students, approved, dateStr: '2026-11-28', events: ev2 });
+    for (const mode of ['dry-run', 'send']) {
+        const m = r.buildSummary({ dateStr: '2026-11-28', mode, plan, sent: plan.items, failed: [] });
+        assert.ok(m.text.includes('18:00–19:00 Marvin(個別) → marvin@gmail.com（⚠️ 地點沒填）'), mode);
+        assert.ok(!m.text.includes('10:00–11:00 陳明達 → marvin@gmail.com（⚠️'), '有填地點的不該被標記');
+        assert.ok(m.text.includes('有 1 堂課沒有填地點'), mode);
+    }
+    const ok2 = r.planReminders({ students, approved, dateStr: '2026-11-28', events: [ev({ name: 'Marvin(個別)', studentBase: 'Marvin' })] });
+    assert.ok(!r.buildSummary({ dateStr: '2026-11-28', mode: 'send', plan: ok2, sent: ok2.items, failed: [] }).text.includes('地點'), '地點都有填時不要多出警告');
 });
 
 console.log(`\n結果：${pass} 項通過、0 項失敗`);
